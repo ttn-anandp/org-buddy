@@ -1,0 +1,138 @@
+from __future__ import annotations
+
+import json
+
+from app.graph import KnowledgeAgent
+from app.index import SearchResult
+
+
+class StubLlm:
+    def __init__(self, answerable: bool, answer: str = "", evidence_ids=None):
+        self.answerable = answerable
+        self.answer = answer
+        self.evidence_ids = evidence_ids
+        self.rewrites = 0
+        self.completions = 0
+
+    async def complete(self, system: str, user: str, response_schema=None) -> str:
+        self.completions += 1
+        return json.dumps(
+            {
+                "answerable": self.answerable,
+                "answer": self.answer,
+                "evidence_ids": self.evidence_ids
+                if self.evidence_ids is not None
+                else [0]
+                if self.answerable
+                else [],
+            }
+        )
+
+    async def rewrite_query(self, query: str) -> str:
+        self.rewrites += 1
+        return query
+
+
+async def test_graph_returns_grounded_answer_with_section_citation(indexed_knowledge):
+    llm = StubLlm(True, "The office is open 9:30 to 18:00, Monday to Friday.")
+    agent = KnowledgeAgent(indexed_knowledge, llm)
+
+    response = await agent.ask("What are the office hours?", "general")
+
+    assert response["answer"].startswith("The office is open")
+    assert response["retrieved"] is True
+    assert any("Office Hours" in citation["section"] for citation in response["citations"])
+    assert llm.rewrites == 0
+
+
+async def test_graph_refuses_restricted_detail_without_rewriting(indexed_knowledge):
+    llm = StubLlm(True, "Unsupported answer")
+    agent = KnowledgeAgent(indexed_knowledge, llm)
+
+    response = await agent.ask("What is the salary range for Band C?", "general")
+
+    assert response == {"answer": "I don't know.", "citations": [], "retrieved": False}
+    assert llm.rewrites == 0
+    assert llm.completions == 0
+
+
+async def test_graph_rewrites_once_for_unresolved_retrieval():
+    class EmptyIndex:
+        @staticmethod
+        def is_restricted_detail_query(query, team):
+            return False
+
+        async def search(self, query, team, limit):
+            return []
+
+    llm = StubLlm(False)
+    agent = KnowledgeAgent(EmptyIndex(), llm)
+
+    response = await agent.ask("What is the company's policy on pets?", "general")
+
+    assert response == {"answer": "I don't know.", "citations": [], "retrieved": False}
+    assert llm.rewrites == 1
+    assert llm.completions == 0
+
+
+async def test_graph_rejects_unvalidated_citation_indices(indexed_knowledge):
+    llm = StubLlm(True, "Some unsupported answer.", evidence_ids=[42])
+    agent = KnowledgeAgent(indexed_knowledge, llm)
+
+    response = await agent.ask("What are the office hours?", "general")
+
+    assert response == {"answer": "I don't know.", "citations": [], "retrieved": False}
+
+
+async def test_graph_combines_purchase_threshold_and_quote_evidence():
+    class PurchaseIndex:
+        @staticmethod
+        def is_restricted_detail_query(query, team):
+            return False
+
+        async def search(self, query, team, limit):
+            return [
+                SearchResult(
+                    doc_id="finance-budget-approval",
+                    title="Budget and Purchase Approval Guideline",
+                    team="finance",
+                    date="2025-11-20",
+                    version="1.4",
+                    chapter="",
+                    section="Vendor Quotes",
+                    text="Any purchase above 5,000 USD requires at least 3 written vendor quotes.",
+                    score=0.60,
+                    lexical_score=0.25,
+                ),
+                SearchResult(
+                    doc_id="finance-budget-approval",
+                    title="Budget and Purchase Approval Guideline",
+                    team="finance",
+                    date="2025-11-20",
+                    version="1.4",
+                    chapter="",
+                    section="Approval Limits",
+                    text=(
+                        "Purchases under 1,000 USD need manager approval. Purchases from "
+                        "1,000 to 10,000 USD need department head approval. Purchases above "
+                        "10,000 USD need CFO approval."
+                    ),
+                    score=0.55,
+                    lexical_score=0,
+                ),
+            ]
+
+    llm = StubLlm(False)
+    agent = KnowledgeAgent(PurchaseIndex(), llm)
+
+    response = await agent.ask("Who must approve a 7,500 USD purchase?", "finance")
+
+    assert "Department head" in response["answer"]
+    assert "3 written vendor quotes" in response["answer"]
+    assert "above 5,000 USD" in response["answer"]
+    assert {citation["section"] for citation in response["citations"]} == {
+        "Approval Limits",
+        "Vendor Quotes",
+    }
+    assert response["retrieved"] is True
+    assert llm.completions == 0

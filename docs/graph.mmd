@@ -1,0 +1,13 @@
+flowchart TD
+    U[Employee / MCP client] --> A[API key authentication]
+    A -->|team from key| R[Route question]
+    R --> S[Team-filtered retrieval]
+    S --> E[Evidence sufficiency check]
+    E -->|sufficient| G[Grounded answer + validated citations]
+    E -->|insufficient, first attempt| W[Rewrite query once]
+    W --> S
+    E -->|still insufficient| N["I don't know."]
+    S --> V[(Persistent SQLite vector index)]
+    V --> D[Current, section-level document chunks]
+    T[Audit logger] -. call metadata only .-> A
+    T -. sanitized query/outcome .-> R

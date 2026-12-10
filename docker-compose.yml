@@ -1,0 +1,99 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama_models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    networks:
+      - assistant
+
+  model-init:
+    image: ollama/ollama:latest
+    depends_on:
+      ollama:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["ollama pull \"$${CHAT_MODEL}\" && ollama pull \"$${EMBEDDING_MODEL}\""]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      CHAT_MODEL: ${CHAT_MODEL:-qwen2.5:3b}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-nomic-embed-text}
+    networks:
+      - assistant
+
+  index-data:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      OLLAMA_URL: http://ollama:11434
+      DATABASE_PATH: /app/data/knowledge.sqlite3
+    depends_on:
+      model-init:
+        condition: service_completed_successfully
+    volumes:
+      - knowledge_index:/app/data
+    command: ["python", "-m", "app.index_data"]
+    networks:
+      - assistant
+
+  api:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      OLLAMA_URL: http://ollama:11434
+      DATABASE_PATH: /app/data/knowledge.sqlite3
+      AUDIT_PATH: /app/data/audit.jsonl
+    depends_on:
+      index-data:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - knowledge_index:/app/data
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - assistant
+
+  mcp:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      OLLAMA_URL: http://ollama:11434
+      DATABASE_PATH: /app/data/knowledge.sqlite3
+      AUDIT_PATH: /app/data/audit.jsonl
+      MCP_PORT: "8001"
+    depends_on:
+      index-data:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - knowledge_index:/app/data
+    command: ["python", "-m", "app.mcp_server"]
+    networks:
+      - assistant
+
+volumes:
+  ollama_models:
+  knowledge_index:
+
+networks:
+  assistant:
