@@ -8,6 +8,7 @@ An access-controlled document assistant with a FastAPI API, MCP tools, a LangGra
 - Section-level ingestion with document/team/date/version metadata.
 - Current document selection: superseded Leave Policy v1 is excluded.
 - Dense embedding retrieval through Ollama plus lexical/semantic reranking.
+- Strong exact-section matches for single-topic questions use focused evidence; multi-part and weaker matches retain broader evidence.
 - Evidence checking, one query rewrite, grounded answers, citations, and a fixed `I don't know.` refusal.
 - MCP Streamable HTTP tools: `search_knowledge`, `get_document_section`, `list_sources`.
 - Structured audit log with timestamp, team, tool, query, outcome, status, and a non-reversible key ID; no raw key or retrieved document text.
@@ -37,6 +38,14 @@ docker compose down
 ```
 
 The named volumes preserve the model and index. `docker compose down -v` deletes those volumes and requires a fresh download and index.
+
+Ollama keeps the chat and embedding models loaded for 30 minutes after use to reduce reload delays between questions. Request logs include stage timings and model names, but not question text or retrieved evidence:
+
+```powershell
+docker compose logs -f api ollama
+```
+
+The default local model runs on CPU unless Docker Desktop exposes a supported GPU. CPU generation speed is hardware-dependent; changing model size can affect answer quality and should be checked against the evaluation set.
 
 ## Local development and tests
 

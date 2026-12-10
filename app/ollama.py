@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import json
+import logging
+import time
 from typing import Any
 
 import httpx
 
 from app.config import Settings
+
+_logger = logging.getLogger(__name__)
 
 
 class OllamaClient:
@@ -15,13 +19,26 @@ class OllamaClient:
         self.embedding_model = settings.embedding_model
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
-        async with httpx.AsyncClient(timeout=180) as client:
-            response = await client.post(
-                f"{self.base_url}/api/embed",
-                json={"model": self.embedding_model, "input": texts},
+        started = time.perf_counter()
+        try:
+            async with httpx.AsyncClient(timeout=180) as client:
+                response = await client.post(
+                    f"{self.base_url}/api/embed",
+                    json={
+                        "model": self.embedding_model,
+                        "input": texts,
+                        "keep_alive": "30m",
+                    },
+                )
+                response.raise_for_status()
+                payload = response.json()
+        finally:
+            _logger.info(
+                "ollama_embed model=%s inputs=%d elapsed_s=%.3f",
+                self.embedding_model,
+                len(texts),
+                time.perf_counter() - started,
             )
-            response.raise_for_status()
-            payload = response.json()
         vectors = payload.get("embeddings")
         if not isinstance(vectors, list) or len(vectors) != len(texts):
             raise RuntimeError("Ollama returned an invalid embedding response")
@@ -33,22 +50,31 @@ class OllamaClient:
         user: str,
         response_schema: dict[str, Any] | None = None,
     ) -> str:
-        async with httpx.AsyncClient(timeout=180) as client:
-            response = await client.post(
-                f"{self.base_url}/api/chat",
-                json={
-                    "model": self.chat_model,
-                    "stream": False,
-                    "format": response_schema or "json",
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user},
-                    ],
-                    "options": {"temperature": 0, "num_predict": 128},
-                },
+        started = time.perf_counter()
+        try:
+            async with httpx.AsyncClient(timeout=180) as client:
+                response = await client.post(
+                    f"{self.base_url}/api/chat",
+                    json={
+                        "model": self.chat_model,
+                        "keep_alive": "30m",
+                        "stream": False,
+                        "format": response_schema or "json",
+                        "messages": [
+                            {"role": "system", "content": system},
+                            {"role": "user", "content": user},
+                        ],
+                        "options": {"temperature": 0, "num_predict": 128},
+                    },
+                )
+                response.raise_for_status()
+                payload: dict[str, Any] = response.json()
+        finally:
+            _logger.info(
+                "ollama_chat model=%s elapsed_s=%.3f",
+                self.chat_model,
+                time.perf_counter() - started,
             )
-            response.raise_for_status()
-            payload: dict[str, Any] = response.json()
         content = payload.get("message", {}).get("content")
         if not isinstance(content, str):
             raise TypeError("Ollama returned an invalid chat response")
