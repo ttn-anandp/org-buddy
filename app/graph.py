@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+import time
 from typing import Any, TypedDict
 
 from langgraph.graph import END, StateGraph
 
 from app.index import KnowledgeIndex, SearchResult
 from app.ollama import OllamaClient
+
+_logger = logging.getLogger(__name__)
 
 
 class AgentState(TypedDict, total=False):
@@ -22,6 +26,16 @@ class AgentState(TypedDict, total=False):
     citations: list[dict[str, str]]
     decision: str
     retrieved: bool
+
+
+def _is_clear_single_section_query(question: str, result: SearchResult) -> bool:
+    if result.score < 0.75 or result.lexical_score < 0.60:
+        return False
+    if re.search(r"\b(and|also|both|compare|difference|versus|vs)\b", question, re.IGNORECASE):
+        return False
+    question_text = " ".join(re.findall(r"[a-z0-9]+", question.lower()))
+    section_text = " ".join(re.findall(r"[a-z0-9]+", result.section.lower()))
+    return bool(section_text) and section_text in question_text
 
 
 def _purchase_approval_answer(
@@ -115,6 +129,14 @@ class KnowledgeAgent:
             answer, evidence_ids = purchase_answer
             return True, answer, evidence_ids
 
+        evidence_results = results[:3]
+        if results and _is_clear_single_section_query(question, results[0]):
+            evidence_results = results[:1]
+        _logger.info(
+            "evidence_context sections=%d focused=%s",
+            len(evidence_results),
+            len(evidence_results) == 1 and len(results) > 1,
+        )
         evidence = [
             {
                 "id": index,
@@ -123,7 +145,7 @@ class KnowledgeAgent:
                 "section": result.section,
                 "text": result.text,
             }
-            for index, result in enumerate(results[:3])
+            for index, result in enumerate(evidence_results)
         ]
         system = (
             "You answer employee questions using only the supplied evidence. "
@@ -205,7 +227,14 @@ class KnowledgeAgent:
         async def retrieve(state: AgentState) -> dict[str, Any]:
             # Search receives the authenticated team from API-key resolution,
             # never a team claimed in the question.
+            started = time.perf_counter()
             results = await self.index.search(state["query"], state["team"], limit=8)
+            _logger.info(
+                "knowledge_retrieval team=%s results=%d elapsed_s=%.3f",
+                state["team"],
+                len(results),
+                time.perf_counter() - started,
+            )
             return {
                 "results": results,
                 "restricted": self.index.is_restricted_detail_query(state["query"], state["team"]),
@@ -213,8 +242,15 @@ class KnowledgeAgent:
 
         async def check_evidence(state: AgentState) -> dict[str, Any]:
             results = state.get("results", [])
+            started = time.perf_counter()
             answerable, answer, evidence_ids = await self.assess_evidence(
                 state["question"], results
+            )
+            _logger.info(
+                "evidence_check answerable=%s results=%d elapsed_s=%.3f",
+                answerable,
+                len(results),
+                time.perf_counter() - started,
             )
             if not answerable:
                 return {"decision": "insufficient"}
@@ -249,7 +285,9 @@ class KnowledgeAgent:
             }
 
         async def rewrite(state: AgentState) -> dict[str, Any]:
+            started = time.perf_counter()
             rewritten = await self.llm.rewrite_query(state["question"])
+            _logger.info("query_rewrite elapsed_s=%.3f", time.perf_counter() - started)
             return {"query": rewritten, "attempt": state.get("attempt", 0) + 1}
 
         async def refuse(_: AgentState) -> dict[str, Any]:
@@ -282,7 +320,15 @@ class KnowledgeAgent:
         return builder.compile()
 
     async def ask(self, question: str, team: str) -> dict[str, Any]:
+        started = time.perf_counter()
         state = await self.graph.ainvoke({"question": question, "team": team})
+        _logger.info(
+            "knowledge_request team=%s rewrites=%d retrieved=%s elapsed_s=%.3f",
+            team,
+            state.get("attempt", 0),
+            state.get("retrieved", False),
+            time.perf_counter() - started,
+        )
         return {
             "answer": state.get("answer", "I don't know."),
             "citations": state.get("citations", []),

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from app.audit import AuditLog
@@ -19,6 +20,7 @@ class Services:
 
 
 def build_services(settings: Settings | None = None) -> Services:
+    logging.basicConfig(level=logging.INFO)
     settings = settings or Settings.from_env()
     ollama = OllamaClient(settings)
     index = KnowledgeIndex(settings.database_path, settings.knowledge_dir, ollama)

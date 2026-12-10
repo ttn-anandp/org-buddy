@@ -51,3 +51,4 @@ async def test_complete_uses_schema_and_bounds_generation(monkeypatch):
     assert result == '{"query":"annual leave"}'
     assert requests[0][1]["format"] == schema
     assert requests[0][1]["options"]["num_predict"] == 128
+    assert requests[0][1]["keep_alive"] == "30m"

@@ -84,6 +84,67 @@ async def test_graph_rejects_unvalidated_citation_indices(indexed_knowledge):
     assert response == {"answer": "I don't know.", "citations": [], "retrieved": False}
 
 
+async def test_evidence_context_focuses_clear_single_section_questions():
+    class CapturingLlm(StubLlm):
+        async def complete(self, system: str, user: str, response_schema=None) -> str:
+            self.evidence = json.loads(user)["evidence"]
+            return await super().complete(system, user, response_schema)
+
+    results = [
+        SearchResult(
+            doc_id="hr-leave-policy",
+            title="Leave Policy",
+            team="hr",
+            date="2026-01-15",
+            version="2.0",
+            chapter="",
+            section="Annual Leave",
+            text="Full-time employees receive 24 days of paid annual leave per calendar year.",
+            score=0.81,
+            lexical_score=0.667,
+        ),
+        SearchResult(
+            doc_id="all-employee-handbook",
+            title="Employee Handbook 2026",
+            team="all",
+            date="2026-01-01",
+            version="1.0",
+            chapter="Pay, Benefits and Learning",
+            section="Pay, Benefits and Learning",
+            text="Learning days are separate from annual leave.",
+            score=0.745,
+            lexical_score=1.0,
+        ),
+        SearchResult(
+            doc_id="hr-leave-policy",
+            title="Leave Policy",
+            team="hr",
+            date="2026-01-15",
+            version="2.0",
+            chapter="",
+            section="Sick Leave",
+            text="Employees receive 12 days of paid sick leave per year.",
+            score=0.641,
+            lexical_score=0.333,
+        ),
+    ]
+    llm = CapturingLlm(True, "24 days.")
+    agent = KnowledgeAgent(index=None, llm=llm)
+
+    answerable, _, _ = await agent.assess_evidence(
+        "How many days of annual leave do employees get?", results
+    )
+
+    assert answerable is True
+    assert len(llm.evidence) == 1
+    assert llm.evidence[0]["section"] == "Annual Leave"
+
+    await agent.assess_evidence(
+        "How many days of annual leave and sick leave do employees get?", results
+    )
+    assert len(llm.evidence) == 3
+
+
 async def test_graph_combines_purchase_threshold_and_quote_evidence():
     class PurchaseIndex:
         @staticmethod
